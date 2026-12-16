@@ -42,6 +42,8 @@ st.markdown("""
     footer {visibility: hidden;}
     #MainMenu {visibility: hidden;}
     header[data-testid="stHeader"] {display: none !important;}
+    [data-testid="stToolbar"] {display: none !important;}
+    [data-testid="stDecoration"] {display: none !important;}
 </style>
 """, unsafe_allow_html=True)
 
@@ -119,9 +121,15 @@ def init_agent_tools():
     dys_model.fit(df[DYS_FEATURES].values, df['Dysfunction'].values)
 
     scaler_anom = StandardScaler()
-    X_norm = scaler_anom.fit_transform(df[df['Dysfunction'] == 0][DYS_FEATURES].values)
-    iso_model = IsolationForest(n_estimators=150, contamination=0.05, random_state=42)
+    X_all_anom = scaler_anom.fit_transform(df[DYS_FEATURES].values)
+    X_norm = scaler_anom.transform(df[df['Dysfunction'] == 0][DYS_FEATURES].values)
+    iso_model = IsolationForest(n_estimators=180, contamination=0.08, random_state=42)
     iso_model.fit(X_norm)
+    iso_raw_all = -iso_model.score_samples(X_all_anom)
+    anom_min = float(np.percentile(iso_raw_all, 1))
+    anom_max = float(np.percentile(iso_raw_all, 99.5))
+    df['Anom_Score'] = np.clip((iso_raw_all - anom_min) / (anom_max - anom_min + 1e-8) * 100.0, 0.0, 100.0)
+    anom_thresh = float(np.quantile(df['Anom_Score'].values, 0.88))
 
     npt_ahead = np.zeros(len(df), dtype=int)
     for i in range(len(df) - 15):
@@ -134,16 +142,16 @@ def init_agent_tools():
     vectorizer = TfidfVectorizer(stop_words='english')
     tfidf_matrix = vectorizer.fit_transform([d["title"] + " " + d["text"] for d in OFFSET_DDR_CORPUS])
 
-    return df, rop_model, dys_model, scaler_anom, iso_model, npt_model, vectorizer, tfidf_matrix
+    return df, rop_model, dys_model, scaler_anom, iso_model, anom_min, anom_max, anom_thresh, npt_model, vectorizer, tfidf_matrix
 
 
-df, rop_model, dys_model, scaler_anom, iso_model, npt_model, vectorizer, tfidf_matrix = init_agent_tools()
+df, rop_model, dys_model, scaler_anom, iso_model, anom_min, anom_max, anom_thresh, npt_model, vectorizer, tfidf_matrix = init_agent_tools()
 
 st.markdown("""
 <div class="banner-box">
     <h2 style="margin:0; color:#f0f6fc;">🤖 DrillAgent — Autonomous ReAct Drilling Copilot (Multi-Tool + Offset DDR RAG)</h2>
     <p style="margin:6px 0 0 0; color:#8b949e; font-size:15px;">
-        <b>Drilling ML Progression Series (Project 4 Capstone)</b> · Orchestrating <b>Axial Flare (ROP)</b> + <b>DrillSense (Classifier)</b> + <b>DrillGuard (Autoencoder/IF)</b> + <b>DrillRisk (NPT Cost Engine)</b> + <b>Volve Offset DDR Vector RAG</b> ($0 API Cost)
+        <b>Drilling ML Progression Series (Project 6 of 6 — Capstone)</b> · Orchestrating <b>Axial Flare (ROP)</b> + <b>DrillSense (Classifier)</b> + <b>DrillGuard (Autoencoder/IF)</b> + <b>DrillRisk (NPT Cost Engine)</b> + <b>Volve Offset DDR Vector RAG</b> ($0 API Cost)
     </p>
 </div>
 """, unsafe_allow_html=True)
@@ -160,25 +168,25 @@ scenario = st.sidebar.selectbox(
 )
 
 if scenario == "🚨 Severe Torsional Stick-Slip Event":
-    sub = df[df['Dysfunction'] == 1]
-    row = sub.iloc[min(5, len(sub) - 1)] if len(sub) > 0 else df.iloc[500]
+    sub = df[df['Dysfunction'] == 1].sort_values('Anom_Score', ascending=False)
+    row = sub.iloc[min(15, len(sub) - 1)] if len(sub) > 0 else df.iloc[500]
 elif scenario == "⚠️ Founder Point / Insufficient Hole Cleaning":
-    sub = df[df['Dysfunction'] == 3]
-    row = sub.iloc[min(5, len(sub) - 1)] if len(sub) > 0 else df.iloc[800]
+    sub = df[df['Dysfunction'] == 3].sort_values('Anom_Score', ascending=False)
+    row = sub.iloc[min(15, len(sub) - 1)] if len(sub) > 0 else df.iloc[800]
 elif scenario == "🔧 PDC Bit Wear / Thermal Dulling Stringer":
-    sub = df[df['Dysfunction'] == 2]
-    row = sub.iloc[min(5, len(sub) - 1)] if len(sub) > 0 else df.iloc[1200]
+    sub = df[df['Dysfunction'] == 2].sort_values('Anom_Score', ascending=False)
+    row = sub.iloc[min(15, len(sub) - 1)] if len(sub) > 0 else df.iloc[1200]
 else:
-    sub = df[df['Dysfunction'] == 0]
-    row = sub.iloc[25]
+    sub = df[df['Dysfunction'] == 0].sort_values('Anom_Score', ascending=True)
+    row = sub.iloc[len(sub) // 4] if len(sub) > 0 else df.iloc[25]
 
-depth = st.sidebar.slider("Measured Depth (ft)", 1600.0, 4050.0, float(row['Depth_ft']), 5.0)
-wob = st.sidebar.slider("Weight on Bit (WOB, klbs)", 1.0, 40.0, float(row['WOB_klbs']), 0.5)
-rpm = st.sidebar.slider("Surface RPM", 40.0, 220.0, float(row['RPM']), 2.0)
-torque = st.sidebar.slider("Surface Torque (ft-lbs)", 500.0, 25000.0, float(row['Torque_ftlbs']), 100.0)
-rop = st.sidebar.slider("Actual ROP (ft/hr)", 5.0, 250.0, float(row['ROP_fthr']), 1.0)
-flow = st.sidebar.slider("Mud Flow Rate (gpm)", 200.0, 900.0, float(row['Flow_gpm']), 10.0)
-mse = st.sidebar.slider("Mechanical Specific Energy (MSE, kpsi)", 2.0, 150.0, float(row['MSE_kpsi']), 1.0)
+depth = st.sidebar.slider("Measured Depth (ft)", 1600.0, 4050.0, float(np.clip(row['Depth_ft'], 1600.0, 4050.0)), 5.0)
+wob = st.sidebar.slider("Weight on Bit (WOB, klbs)", 1.0, 50.0, float(np.clip(row['WOB_klbs'], 1.0, 50.0)), 0.5)
+rpm = st.sidebar.slider("Surface RPM", 40.0, 220.0, float(np.clip(row['RPM'], 40.0, 220.0)), 2.0)
+torque = st.sidebar.slider("Surface Torque (ft-lbs)", 0.0, 10000.0, float(np.clip(row['Torque_ftlbs'], 0.0, 10000.0)), 50.0)
+rop = st.sidebar.slider("Actual ROP (ft/hr)", 5.0, 480.0, float(np.clip(row['ROP_fthr'], 5.0, 480.0)), 1.0)
+flow = st.sidebar.slider("Mud Flow Rate (gpm)", 200.0, 1050.0, float(np.clip(row['Flow_gpm'], 200.0, 1050.0)), 10.0)
+mse = st.sidebar.slider("Mechanical Specific Energy (MSE, kpsi)", 0.0, 100.0, float(np.clip(row['MSE_kpsi'], 0.0, 100.0)), 0.5)
 rig_rate = st.sidebar.slider("Rig Spread Rate ($/Day)", 30000, 100000, 60000, 5000)
 
 # Execute ReAct Agent Loop deterministically
@@ -207,8 +215,8 @@ dys_label = dys_names.get(dys_class, "Normal Drilling")
 dys_conf = float(dys_probs[dys_class] * 100.0)
 
 # Tool 3: DrillGuard Unsupervised Anomaly Score
-raw_if = -iso_model.decision_function(scaler_anom.transform(dys_vec))[0]
-anom_index = float(np.clip((raw_if + 0.15) * 180.0, 5.0, 99.5))
+raw_if = -iso_model.score_samples(scaler_anom.transform(dys_vec))[0]
+anom_index = float(np.clip((raw_if - anom_min) / (anom_max - anom_min + 1e-8) * 100.0, 0.0, 100.0))
 
 # Tool 4: DrillRisk Stand-Ahead NPT & Cost Matrix
 npt_prob = float(npt_model.predict_proba(dys_vec)[0, 1] * 100.0)
@@ -255,7 +263,7 @@ else:
 m1, m2, m3, m4 = st.columns(4)
 m1.metric("Tool 2: Diagnosed State", dys_label, f"{dys_conf:.1f}% Confidence")
 m2.metric("Tool 1: Baseline ROP Target", f"{expected_rop:.1f} ft/hr", f"{rop_gap:+.1f} ft/hr Actual vs Target")
-m3.metric("Tool 3: Unsupervised Anomaly", f"{anom_index:.1f} / 100", "🚨 ANOMALY" if anom_index >= 29.3 else "✅ NORMAL")
+m3.metric("Tool 3: Unsupervised Anomaly", f"{anom_index:.1f} / 100", "🚨 ANOMALY" if anom_index >= anom_thresh else "✅ NORMAL")
 m4.metric("Tool 4: Stand-Ahead NPT Risk", f"{npt_prob:.1f}%", f"${expected_npt_usd:,.0f} Expected Exposure")
 
 tab1, tab2, tab3 = st.tabs([
@@ -279,7 +287,7 @@ with tab1:
         <b style="color:#f0883e;">[STEP 3A — ACT: ML SPECIALIST TOOL OUTPUTS]</b><br>
         • <code>tool_predict_rop()</code> → Expected Physics Baseline ROP = <b>{expected_rop:.1f} ft/hr</b> (Current: {rop:.1f} ft/hr)<br>
         • <code>tool_classify_dysfunction()</code> → State = <b>{dys_label}</b> (Confidence: <b>{dys_conf:.1f}%</b>)<br>
-        • <code>tool_detect_anomaly()</code> → Unsupervised Anomaly Index = <b>{anom_index:.1f}</b> (92nd Pct Cutoff = 29.3)<br>
+        • <code>tool_detect_anomaly()</code> → Unsupervised Anomaly Index = <b>{anom_index:.1f}</b> (Threshold = {anom_thresh:.1f})<br>
         • <code>tool_evaluate_npt_economics()</code> → Stand-Ahead NPT Risk = <b>{npt_prob:.1f}%</b> | Unmitigated Exposure = <b>${expected_npt_usd:,.0f}</b> vs. Action Cost = <b>${cost_action:,.0f}</b>
     </div>
     <div class="trace-card" style="border-left-color:#3fb950;">
@@ -332,3 +340,33 @@ with tab2:
 with tab3:
     st.subheader("Indexed Equinor Volve Offset Daily Drilling Reports (Vector RAG Corpus)")
     st.dataframe(pd.DataFrame(OFFSET_DDR_CORPUS), use_container_width=True)
+
+st.markdown("---")
+st.markdown("""
+<div style="text-align:center; padding:16px 0;">
+    <div style="font-size:1.1rem; font-weight:800; color:#e6edf3; letter-spacing:0.5px; margin-bottom:4px;">
+        Romer Villalobos
+    </div>
+    <div style="font-size:0.85rem; color:#58a6ff; font-weight:600; margin-bottom:8px;">
+        Senior Drilling & Completion Engineer &nbsp;|&nbsp; ML Engineer &nbsp;|&nbsp; Houston, TX
+    </div>
+    <div style="font-size:0.75rem; color:#8b949e; margin-bottom:10px;">
+        DrillAgent — Autonomous ReAct Drilling Copilot &nbsp;·&nbsp; 96.7% Task Success &nbsp;·&nbsp;
+        Equinor Volve Field F-9A · North Sea
+    </div>
+    <div style="display:flex; justify-content:center; gap:12px; flex-wrap:wrap;">
+        <a href="https://www.linkedin.com/in/romer-villalobos-2b33a653" target="_blank"
+           style="color:#58a6ff; font-size:0.78rem; text-decoration:none; border:1px solid #58a6ff; padding:4px 14px; border-radius:20px;">LinkedIn</a>
+        <a href="https://axial-flare-copilot.streamlit.app/" target="_blank"
+           style="color:#e67e22; font-size:0.78rem; text-decoration:none; border:1px solid #e67e22; padding:4px 14px; border-radius:20px;">🔥 P1: Axial Flare</a>
+        <a href="https://drillsense-copilot.streamlit.app/" target="_blank"
+           style="color:#2ecc71; font-size:0.78rem; text-decoration:none; border:1px solid #2ecc71; padding:4px 14px; border-radius:20px;">🛡️ P2: DrillSense</a>
+        <a href="https://drillcast-copilot.streamlit.app/" target="_blank"
+           style="color:#3b82f6; font-size:0.78rem; text-decoration:none; border:1px solid #3b82f6; padding:4px 14px; border-radius:20px;">🔮 P3: DrillCast</a>
+        <a href="https://drillguard-copilot.streamlit.app/" target="_blank"
+           style="color:#f59e0b; font-size:0.78rem; text-decoration:none; border:1px solid #f59e0b; padding:4px 14px; border-radius:20px;">📡 P4: DrillGuard</a>
+        <a href="https://drillrisk-copilot.streamlit.app/" target="_blank"
+           style="color:#f85149; font-size:0.78rem; text-decoration:none; border:1px solid #f85149; padding:4px 14px; border-radius:20px;">💰 P5: DrillRisk</a>
+    </div>
+</div>
+""", unsafe_allow_html=True)
